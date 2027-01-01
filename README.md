@@ -1,10 +1,10 @@
 # slider-js
 
-Content carousel for the web — loop, autoplay, swipe, arrows, dots, several
-slides per view, fade, RTL, and a keyboard and screen-reader story that is not
+Content carousel for the web — loop, autoplay, swipe, arrows, dots, thumbnails,
+several slides per view, vertical and centred layouts, fade, RTL, and a keyboard and screen-reader story that is not
 an afterthought. Zero dependencies.
 
-Three ways to use it, one engine behind all three.
+Three separate versions: vanilla JS, jQuery and an npm package.
 
 ---
 
@@ -12,14 +12,13 @@ Three ways to use it, one engine behind all three.
 
 | Path | What it is |
 | --- | --- |
-| `slider-js/` | The npm package — ES modules, TypeScript types, demos. The source of truth. |
-| `vanilla/` | Standalone `<script>` build. Attaches `window.Slider`. |
-| `jquery/` | Standalone `<script>` build. Registers `$.fn.Slider`. |
-| `build.mjs` | Generates both standalone builds from `slider-js/src`. |
+| `slider-js/` | The npm package — ES modules, TypeScript types. |
+| `vanilla/` | Standalone `<script>` file. Attaches `window.Slider`. |
+| `jquery/` | Standalone `<script>` file. Registers `$.fn.Slider`. |
+| `demo/` | Interactive demo page. Runs from `slider-js/src`. |
 
-The two standalone builds are **generated** — edit `slider-js/src` and run
-`node build.mjs`, never edit `vanilla/slider-vanilla.js` or
-`jquery/slider-jquery.js` by hand.
+The three versions are independent: each folder works on its own, with no build
+step. A change to one has to be made in the others by hand.
 
 ---
 
@@ -59,7 +58,7 @@ Slider.create(document.querySelector("#carousel"), {
 
 ### No JavaScript at all
 
-Both standalone builds run `autoInit(document)` on `DOMContentLoaded`, so a
+Both standalone files run `autoInit(document)` on `DOMContentLoaded`, so a
 carousel can be declared entirely in markup:
 
 ```html
@@ -74,6 +73,9 @@ carousel can be declared entirely in markup:
 Attribute names are option names in kebab-case; values are coerced, and a
 valueless attribute reads as `true`. `data-slider` may also hold JSON:
 `data-slider='{"speed":500}'`.
+
+`Slider.autoInit(document, { observe: true })` also sets up elements added
+later, and tears down the ones that are removed.
 
 ### jQuery, script tag
 
@@ -103,6 +105,9 @@ Slider.create(el, {
   speed: 350,                 // transition ms
   easing: "cubic-bezier(0.4, 0, 0.2, 1)",
   effect: "slide",            // or "fade"
+  direction: "horizontal",    // or "vertical"
+  centered: false,            // active slide in the middle
+  autoHeight: false,          // follow the slides in view
   breakpoints: null,          // { 640: { slidesPerView: 2 }, 1024: {...} }
   observeResize: true,
   respectReducedMotion: true, // jump instead of animating
@@ -111,6 +116,8 @@ Slider.create(el, {
   arrows: true,
   dots: true,                 // one per page, not per slide
   announce: true,             // polite live region
+  counter: false,             // "2 / 6"
+  counterFormat: (i, n) => `${i + 1} / ${n}`,
 
   // interaction
   draggable: true,
@@ -118,6 +125,7 @@ Slider.create(el, {
   dragRatio: 0.25,            // fraction of a slide to advance
   flickVelocity: 400,         // px/s that always advances
   keyboard: true,             // arrows, Home, End
+  wheel: false,               // trackpad and mouse wheel
   autoplay: 0,                // ms, 0 disables
   autoplayEndBehavior: "stop",// or "rewind", when loop is off
   autoplayStopOnInteraction: true,
@@ -127,6 +135,8 @@ Slider.create(el, {
   pauseOnHover: true,         // autoplay only
   pauseOnFocus: true,         // autoplay only
   pauseOnHidden: true,        // autoplay only
+
+  thumbs: null,               // another slider that picks slides
 });
 ```
 
@@ -144,6 +154,7 @@ s.prev();
 s.goTo(3);                 // shortest way round when looping
 s.goToPage(1);
 s.goTo(0, { instant: true });
+s.setOptions({ slidesPerView: 2, loop: true }); // in place
 s.addSlide(node);
 s.removeSlide(node);
 s.update();                // re-measure after your own DOM edits
@@ -156,6 +167,7 @@ s.pages; s.page;
 s.canGoPrev; s.canGoNext;
 
 s.on("change", ({ index, previous }) => { /* ... */ });
+s.on("beforeChange", ({ index }) => index < 3);  // false stays put
 ```
 
 The jQuery surface mirrors this:
@@ -164,6 +176,7 @@ The jQuery surface mirrors this:
 $(".carousel").Slider("create", opts);
 $(".carousel").Slider("next");
 $(".carousel").Slider("goTo", 2);
+$(".carousel").Slider("setOptions", { autoplay: 0 });
 $(".carousel").Slider("destroy");
 
 $(".carousel").Slider("get");    // controller from the first element
@@ -200,6 +213,18 @@ accumulated.
 
 ---
 
+## Thumbnails
+
+```js
+const strip = Slider.create(thumbsEl, { slidesPerView: 6, dots: false });
+Slider.create(mainEl, { thumbs: strip });
+```
+
+Clicking a thumbnail shows its slide; the strip marks the active one with
+`aria-current` and keeps it in view.
+
+---
+
 ## Autoplay
 
 ```js
@@ -231,18 +256,16 @@ past it would render identically. Use `lastIndex` for "go to the end".
 
 ## Try it
 
-The test runners exercise every feature and expose a live control panel.
-Serve the directory over HTTP — the ES module demos will not run from
-`file://`.
+Serve the directory over HTTP — the demo uses ES modules, which will not run
+from `file://`.
 
 ```bash
 python3 -m http.server 8000
 ```
 
-- `vanilla/index-vanilla-js-test.html` — standalone build
-- `jquery/index-jquery-test.html` — standalone build
-- `slider-js/demo/vanilla.html` — ES modules, straight from `src/`
-- `slider-js/demo/jquery.html` — ES modules, plugin entry point
+- `demo/` — interactive demo: change options live and copy the code
+- `vanilla/index-vanilla-js-test.html` — standalone file
+- `jquery/index-jquery-test.html` — standalone file
 
 ---
 
@@ -266,17 +289,6 @@ play state.
 
 Reduced motion turns transitions off rather than turning the carousel off — it
 stays fully navigable, it just stops animating.
-
----
-
-## Building
-
-```bash
-node build.mjs
-```
-
-Reads `slider-js/src`, strips the module syntax, concatenates the modules in
-dependency order and wraps them for each target. No dependencies, no toolchain.
 
 ---
 

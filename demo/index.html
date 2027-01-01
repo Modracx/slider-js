@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>slider-js demo</title>
+<meta name="description" content="Try slider-js: an accessible content carousel with loop, autoplay, swipe, fade and breakpoints, and zero dependencies.">
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #eef1f2; --panel: #fff; --ink: #172026; --muted: #56646d;
+    --line: #cbd3d7; --mark: #c2321f; --code: #172026; --code-ink: #e6ecef;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12181c; --panel: #1b2328; --ink: #e6ecef; --muted: #9aa9b2;
+      --line: #35424a; --mark: #ff7a63; --code: #0b1013;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  .page { max-width: 1240px; margin: 0 auto; padding: 40px 24px 64px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between;
+           align-items: end; gap: 16px 40px; margin-bottom: 28px; }
+  h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1; letter-spacing: -.04em; margin: 0 0 10px; }
+  header p { margin: 0; max-width: 54ch; color: var(--muted); }
+  a { color: var(--mark); }
+  .workbench { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 28px; align-items: start; }
+  aside { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  .field { display: block; margin-bottom: 14px; font-size: 14px; }
+  .field span { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  select, input[type="range"] { width: 100%; accent-color: var(--mark); }
+  select, button { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg);
+                   border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--mark); }
+  .checks { border: 0; padding: 0; margin: 0 0 16px; display: grid; gap: 6px; font-size: 14px; }
+  .checks legend { padding: 0 0 6px; }
+  .checks input { accent-color: var(--mark); margin: 0 8px 0 0; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .slide { height: 320px; display: grid; place-items: center; border-radius: 8px;
+           color: #fff; font-size: 32px; font-weight: 700; background: #2c5a7a; }
+  .slide:nth-child(4n+2) { background: #2f6b52; }
+  .slide:nth-child(4n+3) { background: #8a4b2a; }
+  .slide:nth-child(4n) { background: #63457f; }
+  .small .slide { height: 140px; font-size: 20px; }
+  .small { margin-bottom: 28px; }
+  #stage { height: 320px; }
+  #thumbs { margin: 10px 0 0; }
+  #thumbs .slide { height: 64px; }
+  .slide a { color: inherit; }
+  .hint { margin: 10px 0 28px; font-size: 14px; color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+  button:focus-visible, select:focus-visible, input:focus-visible, #stage:focus-visible {
+    outline: 3px solid var(--mark); outline-offset: 2px; }
+  .below { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; margin-top: 40px; }
+  .below > * { min-width: 0; }
+  .bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .bar h2 { margin: 0; }
+  pre { margin: 0; padding: 18px; overflow-x: auto; background: var(--code); color: var(--code-ink);
+        border-radius: 8px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  #log { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+  #log li { padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  #log b { display: inline-block; min-width: 72px; color: var(--mark); }
+  @media (max-width: 860px) {
+    .page { padding: 28px 16px 48px; }
+    .workbench, .below { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <h1>slider-js</h1>
+      <p>An accessible content carousel with no dependencies. Swipe it, focus it and
+         use the arrow keys, or change the options and watch it follow.</p>
+    </div>
+    <a href="https://github.com/Modracx/slider-js">Source and docs on GitHub</a>
+  </header>
+
+  <main>
+    <div class="workbench">
+      <div>
+        <div id="stage" aria-label="Preview">
+          <div class="slide">1</div><div class="slide">2</div><div class="slide">3</div>
+          <div class="slide">4</div><div class="slide">5</div><div class="slide">6</div>
+        </div>
+        <div id="thumbs" class="small" aria-label="Thumbnails">
+          <div class="slide">1</div><div class="slide">2</div><div class="slide">3</div>
+          <div class="slide">4</div><div class="slide">5</div><div class="slide">6</div>
+        </div>
+        <p class="hint" id="status"></p>
+
+        <h2>Height follows the slide</h2>
+        <div id="height" class="small" aria-label="Height follows the slide">
+          <div class="slide" style="height:110px">Short</div>
+          <div class="slide" style="height:240px">Tall</div>
+          <div class="slide" style="height:160px">In between</div>
+        </div>
+
+        <h2>Natural widths, with links that still click</h2>
+        <div id="auto" class="small" aria-label="Natural widths">
+          <div class="slide" style="width:180px"><a href="#auto">A link</a></div>
+          <div class="slide" style="width:280px">280px</div>
+          <div class="slide" style="width:140px">140px</div>
+          <div class="slide" style="width:320px">320px</div>
+          <div class="slide" style="width:220px">220px</div>
+        </div>
+
+        <h2>Right to left</h2>
+        <div id="rtl" class="small" dir="rtl" aria-label="Right to left">
+          <div class="slide">واحد</div><div class="slide">اثنان</div>
+          <div class="slide">ثلاثة</div><div class="slide">أربعة</div>
+        </div>
+
+        <h2>Responsive: resize the window</h2>
+        <div id="responsive" class="small" aria-label="Responsive">
+          <div class="slide">1</div><div class="slide">2</div><div class="slide">3</div>
+          <div class="slide">4</div><div class="slide">5</div><div class="slide">6</div>
+        </div>
+
+        <h2>From HTML attributes</h2>
+        <div data-slider data-slider-slides-per-view="2" data-slider-space-between="12"
+             data-slider-loop class="small" aria-label="From HTML attributes">
+          <div class="slide">data-slider</div><div class="slide">two per view</div>
+          <div class="slide">loop</div><div class="slide">no script</div>
+        </div>
+      </div>
+
+      <aside aria-labelledby="options-title">
+        <h2 id="options-title">Options</h2>
+        <form id="options">
+          <label class="field"><span>Effect</span>
+            <select name="effect"><option value="slide">Slide</option><option value="fade">Fade</option></select></label>
+          <label class="field"><span>Direction</span>
+            <select name="direction"><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option></select></label>
+          <label class="field"><span>Slides per view <output></output></span>
+            <input type="range" name="slidesPerView" min="1" max="4" step="0.5" value="1"></label>
+          <label class="field"><span>Slides per step <output></output></span>
+            <input type="range" name="slidesPerGroup" min="1" max="3" value="1"></label>
+          <label class="field"><span>Gap <output></output></span>
+            <input type="range" name="spaceBetween" min="0" max="40" value="0" data-unit="px"></label>
+          <label class="field"><span>Transition <output></output></span>
+            <input type="range" name="speed" min="0" max="1500" step="50" value="350" data-unit="ms"></label>
+          <label class="field"><span>Autoplay <output></output></span>
+            <input type="range" name="autoplay" min="0" max="8000" step="500" value="0" data-unit="ms"></label>
+          <label class="field"><span>When autoplay reaches the end</span>
+            <select name="autoplayEndBehavior"><option value="stop">Stop</option><option value="rewind">Rewind</option></select></label>
+          <fieldset class="checks"><legend>Behaviour</legend>
+            <label><input type="checkbox" name="loop">Loop</label>
+            <label><input type="checkbox" name="centered">Centre the active slide</label>
+            <label><input type="checkbox" name="wheel">Wheel and trackpad</label>
+            <label><input type="checkbox" name="counter">Counter</label>
+            <label><input type="checkbox" name="arrows" checked>Arrows</label>
+            <label><input type="checkbox" name="dots" checked>Dots</label>
+            <label><input type="checkbox" name="draggable" checked>Swipe and drag</label>
+            <label><input type="checkbox" name="keyboard" checked>Keyboard</label>
+            <label><input type="checkbox" name="showPauseButton">Pause button (with autoplay)</label>
+            <label><input type="checkbox" name="showProgress">Progress bar (with autoplay)</label>
+            <label><input type="checkbox" name="autoplayStopOnInteraction" checked>Interaction ends autoplay</label>
+          </fieldset>
+        </form>
+        <div class="actions">
+          <button type="button" id="add">Add a slide</button>
+          <button type="button" id="remove">Remove last</button>
+          <button type="button" id="reset">Reset options</button>
+        </div>
+      </aside>
+    </div>
+
+    <div class="below">
+      <section aria-labelledby="code-title">
+        <div class="bar"><h2 id="code-title">Code for this setup</h2><button type="button" id="copy">Copy code</button></div>
+        <pre tabindex="0" aria-labelledby="code-title"><code id="code"></code></pre>
+      </section>
+      <section aria-labelledby="log-title">
+        <h2 id="log-title">Events</h2>
+        <ul id="log"><li>Move the slider to see events here.</li></ul>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script type="module">
+  import Slider from "../slider-js/src/index.js";
+
+  const $ = (id) => document.getElementById(id);
+  const stage = $("stage");
+  const form = $("options");
+  const strip = Slider.create($("thumbs"), { slidesPerView: 6, spaceBetween: 8, arrows: false, dots: false });
+
+  function readOptions() {
+    const o = {};
+    for (const el of form.elements) {
+      if (!el.name) continue;
+      if (el.type === "checkbox") o[el.name] = el.checked;
+      else if (el.type === "range") o[el.name] = Number(el.value);
+      else o[el.name] = el.value;
+    }
+    return o;
+  }
+
+  function showCode(options) {
+    const body = Object.entries(options)
+      .filter(([k, v]) => v !== Slider.defaults[k])
+      .map(([k, v]) => `  ${k}: ${JSON.stringify(v)},\n`)
+      .join("");
+    $("code").textContent =
+      `import Slider from "@modracx/slider-js";\n\n` +
+      `Slider.create(document.querySelector("#carousel")` + (body ? `, {\n${body}});` : ");");
+  }
+
+  function log(name, text) {
+    if (!log.started) { $("log").textContent = ""; log.started = true; }
+    const li = document.createElement("li");
+    const b = document.createElement("b");
+    b.textContent = name;
+    li.append(b, " ", text);
+    $("log").prepend(li);
+    while ($("log").children.length > 6) $("log").lastChild.remove();
+  }
+
+  function showStatus() {
+    $("status").textContent = slider.length
+      ? `Slide ${slider.index + 1} of ${slider.length}, page ${slider.page + 1} of ${slider.pages}.`
+      : "No slides left. Add one to start again.";
+  }
+
+  function update() {
+    const options = readOptions();
+    for (const out of form.querySelectorAll("output")) {
+      const input = out.closest("label").querySelector("input");
+      out.textContent = input.value + (input.dataset.unit || "");
+    }
+    slider.setOptions(options);
+    showStatus();
+    showCode(options);
+  }
+
+  const slider = Slider.create(stage, { ...readOptions(), thumbs: strip });
+  slider.on("change", ({ index, previous }) => { showStatus(); log("change", `${previous} to ${index}`); });
+  slider.on("update", showStatus);
+  slider.on("pause", () => log("pause", slider.pausedBy.join(", ")));
+  slider.on("resume", () => log("resume", ""));
+
+  form.addEventListener("input", update);
+  form.addEventListener("submit", (e) => e.preventDefault());
+  $("reset").onclick = () => { form.reset(); update(); };
+  $("add").onclick = () => {
+    const label = slider.length + 1;
+    for (const s of [slider, strip]) {
+      const el = document.createElement("div");
+      el.className = "slide";
+      el.textContent = label;
+      s.addSlide(el);
+    }
+  };
+  $("remove").onclick = () => {
+    for (const s of [slider, strip]) if (s.length) s.removeSlide(s.slides.at(-1));
+  };
+
+  $("copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($("code").textContent);
+      $("copy").textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren($("code"));
+      $("copy").textContent = "Press Ctrl+C";
+    }
+    setTimeout(() => ($("copy").textContent = "Copy code"), 1600);
+  };
+
+  Slider.create($("height"), { autoHeight: true });
+  Slider.create($("auto"), { slidesPerView: "auto", spaceBetween: 12, dots: false });
+  Slider.create($("rtl"), { slidesPerView: 2, spaceBetween: 12, loop: true });
+  Slider.create($("responsive"), {
+    spaceBetween: 12,
+    breakpoints: { 640: { slidesPerView: 2 }, 1024: { slidesPerView: 3, slidesPerGroup: 3 } },
+  });
+  // The npm package never runs by itself; the standalone files do.
+  Slider.autoInit();
+  update();
+</script>
+</body>
+</html>

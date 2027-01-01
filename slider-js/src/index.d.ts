@@ -5,6 +5,7 @@
  */
 
 export type Effect = "slide" | "fade";
+export type Direction = "horizontal" | "vertical";
 
 export type PauseButtonPosition =
   | "top-left"
@@ -44,6 +45,12 @@ export interface SliderOptions {
   easing?: string;
   /** "slide" moves a track; "fade" cross-fades stacked slides. Default "slide". */
   effect?: Effect;
+  /** "vertical" moves slides up and down. Ignored by fade. Default "horizontal". */
+  direction?: Direction;
+  /** Keep the active slide in the middle. Default false. */
+  centered?: boolean;
+  /** Follow the height of the slides in view. Default false. */
+  autoHeight?: boolean;
   /**
    * Layout overrides per minimum viewport width, mobile-first. Only
    * `slidesPerView`, `slidesPerGroup`, `spaceBetween` and `speed` may vary.
@@ -68,6 +75,10 @@ export interface NavigationOptions {
   dotLabel?: (page: number, pages: number) => string;
   /** Announce the active slide to screen readers. Default true. */
   announce?: boolean;
+  /** Show a "2 / 6" counter. Default false. */
+  counter?: boolean;
+  /** Builds its text. */
+  counterFormat?: (index: number, length: number) => string;
 }
 
 export interface ControlOptions {
@@ -81,6 +92,8 @@ export interface ControlOptions {
   flickVelocity?: number;
   /** Arrow keys move between slides once focused. Default true. */
   keyboard?: boolean;
+  /** Move with a trackpad swipe or mouse wheel. Default false. */
+  wheel?: boolean;
   /** Advance every N ms. 0 disables. Default 0. */
   autoplay?: number | false;
   /**
@@ -115,7 +128,15 @@ export interface ControlOptions {
   pauseOnHidden?: boolean;
 }
 
-export type Options = SliderOptions & NavigationOptions & ControlOptions;
+export interface ThumbsOptions {
+  /** Another slider that picks slides: a controller, element or selector. */
+  thumbs?: SliderController | Element | string | null;
+}
+
+export type Options = SliderOptions &
+  NavigationOptions &
+  ControlOptions &
+  ThumbsOptions;
 
 export interface ChangeEvent {
   index: number;
@@ -124,6 +145,7 @@ export interface ChangeEvent {
 }
 
 export type SliderEvent =
+  | "options"
   | "change"
   | "update"
   | "breakpoint"
@@ -148,6 +170,8 @@ export interface SliderController {
   readonly lastIndex: number;
   readonly canGoPrev: boolean;
   readonly canGoNext: boolean;
+  /** True when slides move up and down. */
+  readonly vertical: boolean;
   readonly pages: number;
   readonly page: number;
 
@@ -156,11 +180,19 @@ export interface SliderController {
   goTo(index: number, opts?: MoveOptions): SliderController;
   goToPage(page: number, opts?: MoveOptions): SliderController;
 
+  /**
+   * Change options in place, keeping the position and subscriptions.
+   * `initialSlide`, `observeResize` and `respectReducedMotion` are only read
+   * at creation.
+   */
+  setOptions(options: Options): SliderController;
   /** Re-measure after adding, removing or restyling slides. */
   update(): SliderController;
   addSlide(el: Element): SliderController;
   removeSlide(el: Element): boolean;
 
+  /** Return false to stay on the current slide. */
+  on(event: "beforeChange", fn: (payload: ChangeEvent) => boolean | void): () => void;
   on(event: SliderEvent, fn: (payload: any) => void): () => void;
 
   /** Live finger offset used by the drag layer. */
@@ -185,6 +217,7 @@ export interface SliderController {
   readonly activeBreakpoint: number | null;
 
   addCleanup(fn: () => void): SliderController;
+  removeCleanup(fn: () => void): SliderController;
   destroy(): void;
 }
 
@@ -214,7 +247,14 @@ export declare function attachNavigation(
 ): () => void;
 export declare function attachControls(
   controller: SliderController,
-  options?: ControlOptions
+  options?: ControlOptions,
+  /** With `stopped`, autoplay waits for the play button. */
+  state?: { stopped?: boolean }
+): () => void;
+/** Make the slides of `thumbs` pick the slide shown by `controller`. */
+export declare function attachThumbs(
+  controller: SliderController,
+  thumbs: SliderController
 ): () => void;
 
 export declare function prefersReducedMotion(): boolean;
@@ -232,18 +272,29 @@ export declare function readSliderOptions(el: Element): Options;
  * Build a carousel on every `[data-slider]` element under `root`, skipping any
  * that already have one. Returns the controllers it created.
  */
-export declare function autoInit(root?: ParentNode): SliderController[];
+export declare function autoInit(
+  root?: ParentNode | null,
+  options?: { observe?: boolean }
+): SliderController[];
+
+/**
+ * Keep `[data-slider]` elements under `root` in step with the DOM. Returns a
+ * function that stops watching and leaves existing sliders in place.
+ */
+export declare function observe(root?: ParentNode | null): () => void;
 
 declare const Slider: {
   create: typeof create;
   clear: typeof clear;
   get: typeof getSlider;
   autoInit: typeof autoInit;
+  observe: typeof observe;
   defaults: Required<Options>;
   createSlider: typeof createSlider;
   clearSlider: typeof clearSlider;
   attachNavigation: typeof attachNavigation;
   attachControls: typeof attachControls;
+  attachThumbs: typeof attachThumbs;
   prefersReducedMotion: typeof prefersReducedMotion;
   readSliderOptions: typeof readSliderOptions;
 };

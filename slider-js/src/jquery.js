@@ -3,7 +3,7 @@
  * Kenneth D'silva (Modracx), Copyright (c) 2026
  * Licensed under the MIT License – https://opensource.org/licenses/MIT
  */
-import { create, clear, autoInit } from "./index.js";
+import Slider, { create, clear } from "./index.js";
 import { getSlider } from "./slider.js";
 
 /** Methods that read from the first element instead of iterating the set. */
@@ -30,6 +30,7 @@ const ACTIONS = {
   goTo: (c, a) => c.goTo(a),
   goToPage: (c, a) => c.goToPage(a),
   update: (c) => c.update(),
+  setOptions: (c, a) => c.setOptions(a),
 };
 
 /**
@@ -74,7 +75,7 @@ export function registerSliderPlugin($) {
   };
 
   // Also exposed as a plain object for callers that skip the plugin wrapper.
-  $.Slider = { create, clear, get: getSlider, autoInit };
+  $.Slider = { ...Slider };
 
   return $;
 }

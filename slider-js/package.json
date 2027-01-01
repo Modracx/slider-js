@@ -1,7 +1,7 @@
 {
   "name": "@modracx/slider-js",
-  "version": "1.0.0",
-  "description": "Lightweight content carousel / slider for web pages — loop, autoplay, swipe, arrows, dots, multiple slides per view, RTL and reduced-motion aware. Zero dependencies.",
+  "version": "1.1.0",
+  "description": "Lightweight content carousel / slider for web pages — loop, autoplay, swipe, arrows, dots, thumbnails, vertical and centred layouts, multiple slides per view, RTL and reduced-motion aware. Zero dependencies.",
   "type": "module",
   "sideEffects": [
     "./src/jquery.js"
@@ -35,6 +35,8 @@
     "loop",
     "autoplay",
     "slides-per-view",
+    "vertical",
+    "thumbnails",
     "pagination",
     "accessibility",
     "reduced-motion",
