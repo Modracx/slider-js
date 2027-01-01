@@ -1,7 +1,7 @@
 # @modracx/slider-js
 
-Content carousel for the web. Loop, autoplay, swipe, arrows, dots, several
-slides per view, fade, RTL, and a keyboard and screen-reader story that is not
+Content carousel for the web. Loop, autoplay, swipe, arrows, dots, thumbnails,
+several slides per view, vertical and centred layouts, fade, RTL, and a keyboard and screen-reader story that is not
 an afterthought. Zero dependencies, no build step.
 
 ```bash
@@ -31,6 +31,8 @@ stylesheet to copy in.
 - [Events](#events)
 - [How positions are decided](#how-positions-are-decided)
 - [Breakpoints](#breakpoints)
+- [Vertical, centred, auto height](#vertical-centred-auto-height)
+- [Thumbnails](#thumbnails)
 - [Autoplay](#autoplay)
 - [Declarative setup](#declarative-setup)
 - [Right-to-left](#right-to-left)
@@ -58,6 +60,9 @@ All options go in one object; `create()` splits them across the three layers.
 | `speed` | number | `350` | Transition duration in ms. |
 | `easing` | string | `cubic-bezier(0.4, 0, 0.2, 1)` | Any CSS timing function. |
 | `effect` | `"slide"` \| `"fade"` | `"slide"` | Fade stacks the slides and cross-fades. |
+| `direction` | `"horizontal"` \| `"vertical"` | `"horizontal"` | See [Vertical](#vertical-centred-auto-height). Ignored by fade. |
+| `centered` | boolean | `false` | Active slide in the middle instead of at the start edge. |
+| `autoHeight` | boolean | `false` | Container follows the tallest slide in view. Not for vertical. |
 | `breakpoints` | object \| `null` | `null` | Layout overrides per minimum viewport width — see [Breakpoints](#breakpoints). |
 | `observeResize` | boolean | `true` | `ResizeObserver` on the container and each slide, coalesced per frame. |
 | `respectReducedMotion` | boolean | `true` | Jump instead of animating. The carousel still works. |
@@ -71,6 +76,9 @@ All options go in one object; `create()` splits them across the three layers.
 | `arrowLabels` | object | Previous / Next slide | Accessible names. |
 | `dotLabel` | function | `(p, n) => …` | Builds each dot's accessible name. |
 | `announce` | boolean | `true` | Polite live region naming the active slide. |
+| `counter` | boolean | `false` | Shows "2 / 6" in the bottom-left corner. |
+| `counterFormat` | function | `(i, n) => …` | Builds its text. |
+| `thumbs` | controller \| Element \| selector | `null` | Another slider that picks slides — see [Thumbnails](#thumbnails). |
 
 ### Interaction
 
@@ -80,7 +88,8 @@ All options go in one object; `create()` splits them across the three layers.
 | `dragThreshold` | number | `5` | Px before a drag counts as a swipe rather than a click. |
 | `dragRatio` | number | `0.25` | Fraction of a slide that must be dragged to advance. |
 | `flickVelocity` | number | `400` | Px/second above which a release always advances. |
-| `keyboard` | boolean | `true` | Arrows, Home and End. Adds a `tabindex`. |
+| `keyboard` | boolean | `true` | Arrows (up and down when vertical), Home and End. Adds a `tabindex`. |
+| `wheel` | boolean | `false` | Trackpad swipe or mouse wheel along the slider's axis, one step per gesture. Scrolling the page past a horizontal slider still works. |
 | `autoplay` | number | `0` | Ms between advances. `0` disables. |
 | `autoplayEndBehavior` | `"stop"` \| `"rewind"` | `"stop"` | What happens at the last slide when `loop` is off. |
 | `autoplayStopOnInteraction` | boolean | `true` | First real interaction ends autoplay permanently. |
@@ -114,12 +123,19 @@ s.goTo(3);                  // takes the shortest way round when looping
 s.goToPage(1);
 s.goTo(0, { instant: true });
 
+s.setOptions({ loop: true, slidesPerView: 2 }); // change options in place
+
 s.addSlide(node);           // insert ahead of the clones + re-measure
 s.removeSlide(node);
 s.update();                 // re-measure after your own DOM edits
 
 s.destroy();                // restores the original DOM exactly
 ```
+
+`setOptions()` takes any option, keeps the position and your `on()`
+subscriptions, and changes nothing if a value is invalid. `initialSlide`,
+`observeResize` and `respectReducedMotion` are only read at creation. Autoplay
+that had stopped stays stopped unless you pass `autoplay` itself.
 
 Read-only:
 
@@ -131,6 +147,7 @@ Read-only:
 | `lastIndex` | number | Highest reachable index — below `length - 1` when several slides fit at once. |
 | `canGoPrev` / `canGoNext` | boolean | Always true when looping. |
 | `pages` / `page` | number | Dot pagination. |
+| `vertical` | boolean | Do slides move up and down. |
 | `slides` | Element[] | The real slides, in order. |
 | `autoplayRunning` | boolean | Defined by the control layer. |
 | `reducedMotion` | boolean | Are transitions being skipped. |
@@ -148,7 +165,9 @@ off(); // unsubscribe
 
 | Event | Fires when |
 | --- | --- |
+| `beforeChange` | The index is about to change. Return `false` to stay. Same payload as `change`. |
 | `change` | The active index changed. |
+| `options` | `setOptions()` was applied. |
 | `update` | A re-measure finished — after resize, `update()`, or slide changes. |
 | `transitionEnd` | A move settled, including the silent loop hop. |
 | `reducedMotion` | The OS setting changed. |
@@ -206,8 +225,7 @@ accumulated.
 
 Only **`slidesPerView`, `slidesPerGroup`, `spaceBetween` and `speed`** may
 vary. Structural options (`loop`, `effect`) stay fixed for the life of the
-slider, because changing them means rebuilding the DOM rather than re-laying it
-out. Create two sliders if you need that.
+slider, unless you change them yourself with `setOptions()`.
 
 `activeBreakpoint` reports the current one (`null` below them all), and a
 `breakpoint` event fires when it changes:
@@ -223,6 +241,43 @@ Through data attributes, pass them as JSON:
 
 ```html
 <div data-slider data-slider-breakpoints='{"640":{"slidesPerView":2}}'>
+```
+
+---
+
+## Vertical, centred, auto height
+
+```js
+Slider.create(el, { direction: "vertical", slidesPerView: 2 });
+```
+
+A vertical slider divides up the container's height, so give it one in CSS.
+Without one it makes room for `slidesPerView` copies of its tallest slide.
+Swiping, the wheel and the arrow keys all switch to up and down; dots move to
+the right-hand side.
+
+`centered: true` keeps the active slide in the middle. Without `loop`, the
+first and last slides then have empty space beside them.
+
+`autoHeight: true` animates the container to the tallest slide in view. Leave
+the container's own height unset.
+
+---
+
+## Thumbnails
+
+```js
+const strip = Slider.create(thumbsEl, { slidesPerView: 6, dots: false });
+Slider.create(mainEl, { thumbs: strip });
+```
+
+Each thumbnail becomes a button that shows the slide with the same index. The
+active one gets `aria-current="true"` and is kept in view; the others are
+dimmed. From markup, pass a selector:
+
+```html
+<div data-slider data-slider-thumbs="#strip">…</div>
+<div data-slider data-slider-slides-per-view="6" id="strip">…</div>
 ```
 
 ---
@@ -269,7 +324,7 @@ so pressing play after a permanent stop starts it again.
 
 ## Declarative setup
 
-The standalone `vanilla/` and `jquery/` builds call `autoInit(document)` on
+The standalone `vanilla/` and `jquery/` files call `autoInit(document)` on
 `DOMContentLoaded`, so a carousel can be built with no script of your own —
 which is what makes this usable from a CMS or page builder:
 
@@ -289,6 +344,16 @@ JSON object which the individual attributes then override.
 The npm package does **not** auto-run — a module with side effects on import is
 a poor citizen in a bundle. Call `Slider.autoInit()` yourself. It skips
 already-initialised elements and returns the controllers it created.
+
+To keep up with a page that changes, watch it:
+
+```js
+const stop = Slider.observe(document); // or autoInit(document, { observe: true })
+```
+
+New `[data-slider]` elements are set up, a changed `data-slider` value is
+applied, and sliders whose element is removed are destroyed. Sliders you made
+with `create()` are left alone.
 
 ---
 
@@ -328,6 +393,7 @@ $(".carousel").Slider("next");
 $(".carousel").Slider("prev");
 $(".carousel").Slider("goTo", 2);
 $(".carousel").Slider("goToPage", 1);
+$(".carousel").Slider("setOptions", { loop: true });
 $(".carousel").Slider("update");
 $(".carousel").Slider("destroy");   // "clear" is a synonym
 ```
@@ -361,7 +427,10 @@ attachControls(s, { autoplay: 5000, keyboard: true, draggable: false });
 Attach navigation **before** controls: the arrows and dots read
 `autoplayRunning`, which the control layer defines on the controller.
 
-Both return their own cleanup and register it with the controller, so
+Here `s.setOptions()` covers the engine options only; on a slider made by
+`create()` it covers every layer. `attachThumbs(s, thumbs)` links two sliders.
+
+They return their own cleanup and register it with the controller, so
 `destroy()` still tears everything down.
 
 ---
@@ -389,11 +458,14 @@ Slider.create(el, { slidesPerView: 5, slidesPerGroup: 5, spaceBetween: 24 });
 **Thumbnails driving a main stage**
 
 ```js
-const main = Slider.create(stage, { arrows: false });
 const thumbs = Slider.create(strip, { slidesPerView: 6, dots: false });
+Slider.create(stage, { arrows: false, thumbs });
+```
 
-thumbs.slides.forEach((t, i) => (t.onclick = () => main.goTo(i)));
-main.on("change", ({ index }) => thumbs.goTo(index));
+**Hold the user on a slide until it is valid**
+
+```js
+s.on("beforeChange", ({ index, previous }) => index < previous || form.checkValidity());
 ```
 
 **Pause autoplay while a modal is open**
@@ -448,7 +520,7 @@ Chrome / Edge 88+, Firefox 78+, Safari 14+.
 | `inert` | Falls back to `tabindex="-1"` on focusable descendants. |
 
 The package ships as ES modules with no build step. For a `<script>` tag, use
-the standalone builds in `vanilla/` or `jquery/` in the repository root.
+the standalone files in `vanilla/` or `jquery/` in the repository root.
 
 ---
 

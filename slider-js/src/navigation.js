@@ -20,6 +20,10 @@ export const navigationDefaults = {
    * is hostile.
    */
   announce: true,
+  /** Show a "2 / 6" counter. */
+  counter: false,
+  /** Builds its text. */
+  counterFormat: (index, length) => `${index + 1} / ${length}`,
 };
 
 const ARROW_BASE = {
@@ -59,6 +63,8 @@ export function attachNavigation(controller, options = {}) {
   let nextBtn = null;
   let dotsBar = null;
   let live = null;
+  let counter = null;
+  const vertical = controller.vertical;
 
   function chrome(el) {
     // Marks our own UI so the drag layer and measurement ignore it.
@@ -70,10 +76,20 @@ export function attachNavigation(controller, options = {}) {
 
   if (settings.arrows) {
     const rtl = getComputedStyle(container).direction === "rtl";
+    const place = (end) => {
+      if (!vertical) return { [end !== rtl ? "right" : "left"]: "8px" };
+      return {
+        top: end ? "" : "8px",
+        bottom: end ? "8px" : "",
+        left: "50%",
+        transform: "translateX(-50%) rotate(90deg)",
+      };
+    };
+    const glyph = (end) => (end !== (rtl && !vertical) ? "›" : "‹");
 
-    prevBtn = createElement("button", { ...ARROW_BASE, [rtl ? "right" : "left"]: "8px" });
+    prevBtn = createElement("button", { ...ARROW_BASE, ...place(false) });
     prevBtn.type = "button";
-    prevBtn.textContent = rtl ? "›" : "‹";
+    prevBtn.textContent = glyph(false);
     prevBtn.setAttribute("aria-label", settings.arrowLabels.prev);
     prevBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -81,9 +97,9 @@ export function attachNavigation(controller, options = {}) {
     });
     chrome(prevBtn);
 
-    nextBtn = createElement("button", { ...ARROW_BASE, [rtl ? "left" : "right"]: "8px" });
+    nextBtn = createElement("button", { ...ARROW_BASE, ...place(true) });
     nextBtn.type = "button";
-    nextBtn.textContent = rtl ? "‹" : "›";
+    nextBtn.textContent = glyph(true);
     nextBtn.setAttribute("aria-label", settings.arrowLabels.next);
     nextBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -95,9 +111,9 @@ export function attachNavigation(controller, options = {}) {
   if (settings.dots) {
     dotsBar = createElement("div", {
       position: "absolute",
-      left: "0",
-      right: "0",
-      bottom: "8px",
+      ...(vertical
+        ? { top: "0", bottom: "0", right: "8px", flexDirection: "column" }
+        : { left: "0", right: "0", bottom: "8px" }),
       zIndex: "10",
       display: "flex",
       gap: "8px",
@@ -106,7 +122,29 @@ export function attachNavigation(controller, options = {}) {
     });
     dotsBar.setAttribute("role", "tablist");
     dotsBar.setAttribute("aria-label", "Choose slide");
+    if (vertical) dotsBar.setAttribute("aria-orientation", "vertical");
     chrome(dotsBar);
+  }
+
+  if (settings.counter) {
+    counter = createElement("div", {
+      position: "absolute",
+      bottom: "8px",
+      left: "8px",
+      zIndex: "10",
+      padding: "3px 9px",
+      borderRadius: "999px",
+      background: "rgba(20, 20, 20, 0.62)",
+      color: "#fff",
+      fontSize: "12px",
+      lineHeight: "1.5",
+      fontVariantNumeric: "tabular-nums",
+      pointerEvents: "none",
+    });
+    counter.dataset.sliderCounter = "";
+    // Slides are labelled "2 of 6" already, and the live region says it too.
+    counter.setAttribute("aria-hidden", "true");
+    chrome(counter);
   }
 
   if (settings.announce) {
@@ -163,6 +201,8 @@ export function attachNavigation(controller, options = {}) {
   function syncDots() {
     if (!dotsBar) return;
     const active = controller.page;
+    // Roving tabindex: focus has to move along with the one tabbable dot.
+    const hadFocus = dotsBar.contains(document.activeElement);
     Array.prototype.slice.call(dotsBar.children).forEach((dot, p) => {
       const on = p === active;
       dot.setAttribute("aria-selected", String(on));
@@ -170,6 +210,9 @@ export function attachNavigation(controller, options = {}) {
       dot.style.background = on ? "#fff" : "rgba(255, 255, 255, 0.4)";
       dot.style.transform = on ? "scale(1.25)" : "scale(1)";
     });
+    if (hadFocus && dotsBar.children[active]) {
+      dotsBar.children[active].focus({ preventScroll: true });
+    }
   }
 
   function syncArrows() {
@@ -190,7 +233,15 @@ export function attachNavigation(controller, options = {}) {
     live.textContent = `Slide ${controller.index + 1} of ${controller.length}`;
   }
 
+  function syncCounter() {
+    if (!counter) return;
+    counter.textContent = controller.length
+      ? settings.counterFormat(controller.index, controller.length)
+      : "";
+  }
+
   function syncAll() {
+    syncCounter();
     syncArrows();
     syncDots();
   }
@@ -205,17 +256,20 @@ export function attachNavigation(controller, options = {}) {
     controller.on("update", () => {
       buildDots();
       syncArrows();
+      syncCounter();
     })
   );
 
   buildDots();
   syncArrows();
+  syncCounter();
 
   const cleanup = function () {
     offs.forEach((off) => off());
     offs.length = 0;
     nodes.forEach((el) => el.remove());
     nodes.length = 0;
+    controller.removeCleanup(cleanup);
   };
 
   controller.addCleanup(cleanup);

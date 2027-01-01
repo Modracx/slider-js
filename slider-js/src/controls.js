@@ -20,6 +20,8 @@ export const controlDefaults = {
   flickVelocity: 400,
   /** Arrow keys move between slides once the carousel has focus. */
   keyboard: true,
+  /** Move with a trackpad swipe or mouse wheel along the slider's axis. */
+  wheel: false,
   /** Advance every N ms. `0` or `false` disables it. */
   autoplay: 0,
   /**
@@ -58,6 +60,18 @@ export const controlDefaults = {
 /** Velocity samples older than this are stale for the flick calculation. */
 const FLICK_WINDOW_MS = 120;
 
+/** Px of wheel travel that counts as a step. */
+const WHEEL_STEP = 30;
+/** Silence that ends a wheel gesture, inertia included. */
+const WHEEL_IDLE_MS = 150;
+
+/** Places where dragging and arrow keys already mean something. */
+const EDITABLE =
+  'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
+
+/** Pause reasons set by this layer. */
+const OWN_HOLDS = ["hover", "focus", "hidden", "offscreen", "drag"];
+
 const BUTTON_CORNERS = {
   "top-left": { top: "8px", left: "8px" },
   "top-right": { top: "8px", right: "8px" },
@@ -65,13 +79,24 @@ const BUTTON_CORNERS = {
   "bottom-right": { bottom: "8px", right: "8px" },
 };
 
+/** Throw on options that no control could act on. */
+export function checkControlOptions(settings) {
+  if (["stop", "rewind"].indexOf(settings.autoplayEndBehavior) === -1) {
+    throw new TypeError(
+      'attachControls: autoplayEndBehavior must be "stop" or "rewind"'
+    );
+  }
+}
+
 /**
  * Wire interaction onto an existing slider `controller`.
+ * With `stopped`, autoplay waits for the play button instead of starting.
  * Returns a cleanup function, also registered with the controller.
  */
-export function attachControls(controller, options = {}) {
+export function attachControls(controller, options = {}, { stopped = false } = {}) {
   if (!controller) throw new TypeError("attachControls: controller is required");
   const settings = { ...controlDefaults, ...options };
+  checkControlOptions(settings);
   const container = controller.container;
   const listeners = [];
 
@@ -80,7 +105,11 @@ export function attachControls(controller, options = {}) {
     listeners.push(() => target.removeEventListener(type, handler, opts));
   }
 
-  const isRTLNow = () => getComputedStyle(container).direction === "rtl";
+  const vertical = controller.vertical;
+  /** True when "forward" runs toward the left. */
+  const isRTLNow = () =>
+    !vertical && getComputedStyle(container).direction === "rtl";
+  const along = (e) => (vertical ? e.clientY : e.clientX);
 
   /* ---------------------------------------------------------------- *
    * Autoplay
@@ -91,15 +120,11 @@ export function attachControls(controller, options = {}) {
   let running = false;
   let stoppedForGood = false;
   let cycleStart = 0;
-  let cycleLength = 0;
-  let offsOnChange = null;
+  let cycleLength = 0; // what was left of it when it last started counting
+  let cycleTotal = 0;
+  let pausedByButton = false;
+  const offs = [];
   const interval = Number(settings.autoplay) || 0;
-
-  if (["stop", "rewind"].indexOf(settings.autoplayEndBehavior) === -1) {
-    throw new TypeError(
-      'attachControls: autoplayEndBehavior must be "stop" or "rewind"'
-    );
-  }
 
   /** Cancel any pending tick without changing whether autoplay is "running". */
   function clearPending() {
@@ -113,13 +138,21 @@ export function attachControls(controller, options = {}) {
     }
   }
 
+  /** Begin a fresh cycle. While paused it is only queued, for thaw() to run. */
   function schedule(ms) {
     clearPending();
-    if (!interval || stoppedForGood || controller.paused) return;
+    if (!interval || stoppedForGood) return;
     running = true;
-    cycleLength = ms == null ? interval : ms;
+    cycleTotal = ms == null ? interval : ms;
+    cycleLength = cycleTotal;
+    if (controller.paused) resetProgress();
+    else run();
+  }
+
+  /** Count down whatever is left of the current cycle. */
+  function run() {
     cycleStart = performance.now();
-    startProgress(cycleLength);
+    startProgress(cycleLength, cycleTotal ? 1 - cycleLength / cycleTotal : 0);
     timer = setTimeout(fire, cycleLength);
   }
 
@@ -157,7 +190,6 @@ export function attachControls(controller, options = {}) {
 
   function startAutoplay() {
     if (!interval || stoppedForGood || running) return;
-    if (controller.paused) return;
     schedule();
   }
 
@@ -165,24 +197,30 @@ export function attachControls(controller, options = {}) {
     running = false;
     clearPending();
     resetProgress();
+    syncButton();
   }
 
-  function holdAutoplay(reason) {
-    controller.pause(reason);
-    if (!running) return;
-    // Keep `running` true: this is a hold, not a stop, and the remaining time
-    // carries over so a hover does not hand the user a fresh full interval.
-    const elapsed = performance.now() - cycleStart;
-    cycleLength = Math.max(0, cycleLength - elapsed);
+  /**
+   * Hold, not stop: `running` stays true and the remaining time carries over,
+   * so a hover does not hand the user a fresh full interval. Driven by the
+   * controller's events, so a caller's own pause()/resume() works too.
+   */
+  function freeze() {
+    // Already frozen: a second reason must not subtract the elapsed time again.
+    if (timer === null && !waitingForSettle) return;
+    cycleLength =
+      timer === null ? 0 : Math.max(0, cycleLength - (performance.now() - cycleStart));
     clearPending();
     freezeProgress();
   }
 
-  function releaseAutoplay(reason) {
-    controller.resume(reason);
-    if (controller.paused || !running || stoppedForGood) return;
-    schedule(cycleLength);
+  function thaw() {
+    if (!running || stoppedForGood || timer !== null || waitingForSettle) return;
+    run();
   }
+
+  const holdAutoplay = (reason) => controller.pause(reason);
+  const releaseAutoplay = (reason) => controller.resume(reason);
 
   /** A real interaction ends autoplay permanently, or pauses it for a while. */
   function noteInteraction() {
@@ -190,9 +228,10 @@ export function attachControls(controller, options = {}) {
     if (settings.autoplayStopOnInteraction) {
       stoppedForGood = true;
       stopAutoplay();
-      syncButton();
       return;
     }
+    // The user pressed pause; moving a slide is not a request to play again.
+    if (pausedByButton) return;
     if (settings.autoplayResumeDelay > 0) {
       schedule(settings.autoplayResumeDelay);
     } else {
@@ -205,6 +244,8 @@ export function attachControls(controller, options = {}) {
     configurable: true,
     get: () => running,
   });
+  // For layers whose interaction happens outside this container.
+  controller.noteInteraction = noteInteraction;
 
   /* ---------------------------------------------------------------- *
    * Autoplay chrome: play/pause button and progress bar
@@ -258,9 +299,10 @@ export function attachControls(controller, options = {}) {
         // The button is an explicit request, so it also undoes a permanent
         // stop — otherwise "play" would be a dead control.
         stoppedForGood = false;
-        running = true;
+        pausedByButton = false;
         schedule();
       } else {
+        pausedByButton = true;
         stopAutoplay();
       }
       syncButton();
@@ -270,7 +312,7 @@ export function attachControls(controller, options = {}) {
   }
 
   function buildProgressBar() {
-    const rtl = isRTLNow();
+    const rtl = getComputedStyle(container).direction === "rtl";
     progressBar = createElement("div", {
       position: "absolute",
       left: "0",
@@ -289,10 +331,10 @@ export function attachControls(controller, options = {}) {
     listeners.push(() => progressBar.remove());
   }
 
-  function startProgress(ms) {
+  function startProgress(ms, from) {
     if (!progressBar) return;
     progressBar.style.transition = "none";
-    progressBar.style.transform = "scaleX(0)";
+    progressBar.style.transform = `scaleX(${from})`;
     // Commit the reset before starting the run, or the browser coalesces both
     // into one style change and nothing animates.
     void progressBar.offsetWidth;
@@ -317,7 +359,11 @@ export function attachControls(controller, options = {}) {
     if (settings.showPauseButton) buildPauseButton();
     if (settings.showProgress) buildProgressBar();
 
-    offsOnChange = controller.on("change", syncButton);
+    offs.push(
+      controller.on("change", syncButton),
+      controller.on("pause", freeze),
+      controller.on("resume", thaw)
+    );
 
     if (settings.pauseOnHover) {
       on(container, "pointerenter", () => holdAutoplay("hover"));
@@ -331,6 +377,7 @@ export function attachControls(controller, options = {}) {
       const onVisibility = () =>
         document.hidden ? holdAutoplay("hidden") : releaseAutoplay("hidden");
       on(document, "visibilitychange", onVisibility);
+      if (document.hidden) holdAutoplay("hidden");
 
       if (typeof IntersectionObserver !== "undefined") {
         const io = new IntersectionObserver((entries) => {
@@ -344,7 +391,8 @@ export function attachControls(controller, options = {}) {
         listeners.push(() => io.disconnect());
       }
     }
-    startAutoplay();
+    if (stopped) pausedByButton = true;
+    else startAutoplay();
     syncButton();
   }
 
@@ -355,34 +403,46 @@ export function attachControls(controller, options = {}) {
   if (settings.draggable && controller.settings.effect !== "fade") {
     let drag = null;
 
-    container.style.touchAction = "pan-y";
+    const touchAction = container.style.touchAction;
+    container.style.touchAction = vertical ? "pan-x" : "pan-y";
+    listeners.push(() => (container.style.touchAction = touchAction));
 
     on(container, "pointerdown", (e) => {
-      if (e.button !== 0 && e.pointerType === "mouse") return;
+      if (!e.isPrimary || e.button !== 0) return;
       // Arrows and dots handle their own clicks.
       if (e.target.closest("[data-slider-chrome]")) return;
+      // Dragging inside a field selects text or moves a range thumb.
+      if (e.target.closest(EDITABLE)) return;
+      // A slider nested in one of our slides handles its own drags.
+      const track = e.target.closest("[data-slider-track]");
+      if (track && track !== controller.track) return;
       drag = {
         id: e.pointerId,
-        startX: e.clientX,
+        start: along(e),
         moved: false,
-        samples: [{ t: e.timeStamp, p: e.clientX }],
+        samples: [{ t: e.timeStamp, p: along(e) }],
       };
       holdAutoplay("drag");
-      container.setPointerCapture(e.pointerId);
     });
 
     on(container, "pointermove", (e) => {
       if (!drag || e.pointerId !== drag.id) return;
-      const delta = e.clientX - drag.startX;
-      if (Math.abs(delta) >= settings.dragThreshold) {
-        if (!drag.moved) noteInteraction();
+      const delta = along(e) - drag.start;
+      if (!drag.moved) {
+        if (Math.abs(delta) < settings.dragThreshold) return;
         drag.moved = true;
+        drag.userSelect = container.style.userSelect;
+        container.style.userSelect = "none";
+        // Only now: capturing on pointerdown would retarget a plain click to
+        // the container, and links inside slides would stop working.
+        container.setPointerCapture(e.pointerId);
+        noteInteraction();
       }
       // Dragging right should reveal the previous slide, so the offset the
       // engine applies runs the other way — and inverts again under RTL.
       controller.setDragOffset(isRTLNow() ? -delta : delta);
 
-      drag.samples.push({ t: e.timeStamp, p: e.clientX });
+      drag.samples.push({ t: e.timeStamp, p: along(e) });
       while (
         drag.samples.length > 2 &&
         e.timeStamp - drag.samples[0].t > FLICK_WINDOW_MS
@@ -404,16 +464,17 @@ export function attachControls(controller, options = {}) {
     const endDrag = function (e) {
       if (!drag || e.pointerId !== drag.id) return;
       const moved = drag.moved;
-      const delta = e.clientX - drag.startX;
+      const delta = along(e) - drag.start;
       const v = velocity(drag, e.timeStamp);
+      const userSelect = drag.userSelect;
       drag = null;
 
       if (container.hasPointerCapture(e.pointerId)) {
         container.releasePointerCapture(e.pointerId);
       }
-      controller.setDragOffset(0);
 
       if (moved) {
+        container.style.userSelect = userSelect;
         // Signed in slide-advance space: positive means "go forward".
         const forward = isRTLNow() ? delta > 0 : delta < 0;
         const distance = Math.abs(delta);
@@ -421,7 +482,13 @@ export function attachControls(controller, options = {}) {
         const far = distance > controller.stepSize * settings.dragRatio;
         const fast = speed > settings.flickVelocity;
 
-        if (far || fast) {
+        // The browser took the gesture over (a vertical scroll, say), and a
+        // pointercancel carries no usable coordinates.
+        const cancelled = e.type === "pointercancel";
+        const possible = forward ? controller.canGoNext : controller.canGoPrev;
+
+        // Each of these also animates the live drag offset back to zero.
+        if (!cancelled && possible && (far || fast)) {
           forward ? controller.next() : controller.prev();
         } else {
           // Snap back to where we were.
@@ -442,8 +509,9 @@ export function attachControls(controller, options = {}) {
       releaseAutoplay("drag");
     };
 
-    on(container, "pointerup", endDrag);
-    on(container, "pointercancel", endDrag);
+    // On the document, since a press can end outside before it is captured.
+    on(document, "pointerup", endDrag);
+    on(document, "pointercancel", endDrag);
     on(container, "dragstart", (e) => e.preventDefault());
   }
 
@@ -459,18 +527,21 @@ export function attachControls(controller, options = {}) {
     });
 
     on(container, "keydown", (e) => {
+      // A nested slider got there first, or it is a browser shortcut.
+      if (e.defaultPrevented) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       // Never hijack keys meant for a control the user has focused, except our
       // own dots, where arrow keys are the expected way to move.
-      const inControl = e.target.closest("a, button, input, select, textarea");
+      const inControl = e.target.closest("a, button, " + EDITABLE);
       if (inControl && !inControl.hasAttribute("data-slider-chrome")) return;
 
       const rtl = isRTLNow();
       let handled = true;
       switch (e.key) {
-        case "ArrowLeft":
+        case vertical ? "ArrowUp" : "ArrowLeft":
           rtl ? controller.next() : controller.prev();
           break;
-        case "ArrowRight":
+        case vertical ? "ArrowDown" : "ArrowRight":
           rtl ? controller.prev() : controller.next();
           break;
         case "Home":
@@ -490,6 +561,51 @@ export function attachControls(controller, options = {}) {
   }
 
   /* ---------------------------------------------------------------- *
+   * Wheel
+   * ---------------------------------------------------------------- */
+
+  if (settings.wheel) {
+    let travel = 0;
+    let stepped = false;
+    let lastSize = 0;
+    let lastTime = -Infinity;
+
+    const onWheel = (e) => {
+      if (e.defaultPrevented || e.ctrlKey) return; // ctrl+wheel is zoom
+      const across = vertical ? e.deltaX : e.deltaY;
+      let delta = vertical ? e.deltaY : e.deltaX;
+      // Scrolling the page past a horizontal slider must keep working.
+      if (Math.abs(delta) <= Math.abs(across)) return;
+      if (e.deltaMode) delta *= WHEEL_STEP; // lines or pages, not px
+
+      const forward = isRTLNow() ? delta < 0 : delta > 0;
+      if (e.timeStamp - lastTime > WHEEL_IDLE_MS) {
+        travel = 0;
+        stepped = false;
+        // At the ends a new gesture belongs to the page again.
+        if (!(forward ? controller.canGoNext : controller.canGoPrev)) return;
+      }
+      lastTime = e.timeStamp;
+      e.preventDefault();
+
+      // A trackpad keeps sending ever smaller events after the fingers lift.
+      // Only a delta that is not fading is a further notch of a real wheel.
+      const size = Math.abs(delta);
+      const notch = size >= WHEEL_STEP && size >= lastSize;
+      lastSize = size;
+      if (stepped && !(notch && !controller.transitioning)) return;
+
+      travel += delta;
+      if (Math.abs(travel) < WHEEL_STEP) return;
+      travel = 0;
+      stepped = true;
+      noteInteraction();
+      forward ? controller.next() : controller.prev();
+    };
+    on(container, "wheel", onWheel, { passive: false });
+  }
+
+  /* ---------------------------------------------------------------- *
    * Arrow and dot clicks also count as interaction
    * ---------------------------------------------------------------- */
 
@@ -505,10 +621,17 @@ export function attachControls(controller, options = {}) {
 
   const cleanup = function () {
     stopAutoplay();
-    if (offsOnChange) offsOnChange();
+    offs.forEach((off) => off());
+    offs.length = 0;
     listeners.forEach((off) => off());
     listeners.length = 0;
     delete controller.autoplayRunning;
+    delete controller.noteInteraction;
+    // Our own holds would otherwise outlive the listeners that release them.
+    controller.pausedBy
+      .filter((reason) => OWN_HOLDS.indexOf(reason) !== -1)
+      .forEach((reason) => controller.resume(reason));
+    controller.removeCleanup(cleanup);
   };
 
   controller.addCleanup(cleanup);

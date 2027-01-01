@@ -10,6 +10,8 @@ import {
   createEmitter,
   isRTL,
   prefersReducedMotion,
+  restoreAttributes,
+  saveAttributes,
   teardown,
   watchReducedMotion,
   wrapIndex,
@@ -32,6 +34,12 @@ export const sliderDefaults = {
   easing: "cubic-bezier(0.4, 0, 0.2, 1)",
   /** "slide" moves a track; "fade" cross-fades stacked slides. */
   effect: "slide",
+  /** "vertical" moves slides up and down. Ignored by the fade effect. */
+  direction: "horizontal",
+  /** Keep the active slide in the middle instead of at the start edge. */
+  centered: false,
+  /** Follow the height of the slides in view. Horizontal and fade only. */
+  autoHeight: false,
   /**
    * Layout overrides per minimum viewport width, mobile-first:
    *
@@ -51,6 +59,42 @@ export const sliderDefaults = {
 };
 
 const EFFECTS = ["slide", "fade"];
+const DIRECTIONS = ["horizontal", "vertical"];
+
+/** Throw on options that could only produce a broken layout. */
+function checkSliderOptions(settings) {
+  if (EFFECTS.indexOf(settings.effect) === -1) {
+    throw new TypeError(
+      `createSlider: effect must be one of ${EFFECTS.join(", ")}, got "${settings.effect}"`
+    );
+  }
+  if (DIRECTIONS.indexOf(settings.direction) === -1) {
+    throw new TypeError(
+      `createSlider: direction must be one of ${DIRECTIONS.join(", ")}, got "${settings.direction}"`
+    );
+  }
+  if (settings.slidesPerView !== "auto" && !(settings.slidesPerView > 0)) {
+    throw new TypeError(
+      'createSlider: slidesPerView must be a positive number or "auto"'
+    );
+  }
+  if (!(settings.slidesPerGroup >= 1)) {
+    throw new TypeError("createSlider: slidesPerGroup must be at least 1");
+  }
+  if (settings.breakpoints && !widthsOf(settings.breakpoints).length) {
+    throw new TypeError(
+      "createSlider: breakpoints keys must be numeric minimum widths"
+    );
+  }
+}
+
+/** Breakpoint keys as numbers, narrowest first. */
+function widthsOf(breakpoints) {
+  return Object.keys(breakpoints || {})
+    .map(Number)
+    .filter((n) => !Number.isNaN(n))
+    .sort((a, b) => a - b);
+}
 
 /**
  * Options a breakpoint may override. Deliberately narrow: these are the ones
@@ -62,6 +106,17 @@ const RESPONSIVE_KEYS = [
   "slidesPerGroup",
   "spaceBetween",
   "speed",
+];
+
+/** Attributes the engine writes, and therefore has to put back. */
+const CONTAINER_ATTRS = ["style", "role", "aria-roledescription"];
+const SLIDE_ATTRS = [
+  "style",
+  "role",
+  "aria-roledescription",
+  "aria-label",
+  "aria-hidden",
+  "inert",
 ];
 
 /** transitionend can be dropped; this backstop keeps the state machine honest. */
@@ -77,67 +132,45 @@ export function createSlider(container, options = {}) {
   clearSlider(container);
 
   const settings = { ...sliderDefaults, ...options };
-  if (EFFECTS.indexOf(settings.effect) === -1) {
-    throw new TypeError(
-      `createSlider: effect must be one of ${EFFECTS.join(", ")}, got "${settings.effect}"`
-    );
-  }
-  if (settings.slidesPerView !== "auto" && !(settings.slidesPerView > 0)) {
-    throw new TypeError(
-      'createSlider: slidesPerView must be a positive number or "auto"'
-    );
-  }
-  if (!(settings.slidesPerGroup >= 1)) {
-    throw new TypeError("createSlider: slidesPerGroup must be at least 1");
-  }
+  checkSliderOptions(settings);
 
   // Snapshot the un-overridden layout values: every breakpoint resolution
   // starts from these, so widening then narrowing the window comes back to
   // exactly where it began rather than accumulating overrides.
   const responsiveBase = {};
   RESPONSIVE_KEYS.forEach((k) => (responsiveBase[k] = settings[k]));
-  const breakpointWidths = settings.breakpoints
-    ? Object.keys(settings.breakpoints)
-        .map(Number)
-        .filter((n) => !Number.isNaN(n))
-        .sort((a, b) => a - b)
-    : [];
-  if (settings.breakpoints && !breakpointWidths.length) {
-    throw new TypeError(
-      "createSlider: breakpoints keys must be numeric minimum widths"
-    );
-  }
+  let breakpointWidths = widthsOf(settings.breakpoints);
   let activeBreakpoint = null;
 
   const emitter = createEmitter();
-  const containerStyle = container.getAttribute("style");
+  const savedContainer = saveAttributes(container, CONTAINER_ATTRS);
   let slides = Array.prototype.slice.call(container.children);
-  const savedStyles = new Map();
-  slides.forEach((el) => savedStyles.set(el, el.getAttribute("style")));
+  const savedSlides = new Map();
+  slides.forEach((el) => savedSlides.set(el, saveAttributes(el, SLIDE_ATTRS)));
+  const autoLabels = new Map(); // labels we wrote, as opposed to the author's
 
   Object.assign(container.style, {
     overflow: "hidden",
     position: container.style.position || "relative",
   });
 
-  const track = createElement("div", {
-    display: "flex",
-    flexDirection: "row",
-    // Fade stacks the slides instead of laying them out in a row.
-    ...(settings.effect === "fade"
-      ? { position: "relative", display: "block" }
-      : { flexWrap: "nowrap" }),
-  });
+  const track = createElement("div");
   track.dataset.sliderTrack = "";
   container.appendChild(track);
   slides.forEach((el) => track.appendChild(el));
 
   /** Replaced with a real implementation when a ResizeObserver is in use. */
   let observeItem = function () {};
+  let unobserveItem = function () {};
 
   let count = slides.length; // real slides
   let clonesPerSide = 0;
   let flow = []; // distance of each track child from the first, along the flow
+  let sizes = []; // length of each track child along the same axis
+  let tiles = []; // the track children those two describe
+  let lastBox = "";
+  const slideBoxes = new WeakMap(); // slide -> its size at the last measure
+  let ownHeight = false; // did we give a vertical container its height?
   let maxScroll = 0;
   let maxPos = 0;
   let pos = 0; // logical position; may sit outside [0, count) mid-loop
@@ -152,12 +185,78 @@ export function createSlider(container, options = {}) {
    * Geometry
    * ------------------------------------------------------------------ */
 
+  function isVertical() {
+    return settings.direction === "vertical" && !isFade();
+  }
+
+  /** Content box of the container. clientWidth/Height include the padding. */
+  function innerSize(vertical) {
+    const style = getComputedStyle(container);
+    const padding = vertical
+      ? [style.paddingTop, style.paddingBottom]
+      : [style.paddingLeft, style.paddingRight];
+    return Math.max(
+      0,
+      (vertical ? container.clientHeight : container.clientWidth) -
+        (parseFloat(padding[0]) || 0) -
+        (parseFloat(padding[1]) || 0)
+    );
+  }
+
+  /** Room along the axis the slides move on. */
   function viewportSize() {
-    return container.clientWidth;
+    return innerSize(isVertical());
+  }
+
+  /**
+   * The container sizes a re-measure depends on. Height is left out for
+   * horizontal sliders: autoHeight changes it mid-move, and re-measuring
+   * then would cut the transition short.
+   */
+  function boxKey() {
+    return isVertical() ? innerSize(false) + "x" + innerSize(true) : String(innerSize(false));
+  }
+
+  function slideKey(el) {
+    return el.offsetWidth + "x" + el.offsetHeight;
+  }
+
+  /** Set the track up for the current effect and direction. */
+  function shapeTrack() {
+    const vertical = isVertical();
+    Object.assign(track.style, {
+      // Fade stacks the slides in a single grid cell instead of laying them
+      // out in a row, so the track is still as tall as its tallest slide.
+      display: isFade() ? "grid" : "flex",
+      flexDirection: vertical ? "column" : "row",
+      flexWrap: "nowrap",
+      alignItems: settings.autoHeight && !vertical ? "flex-start" : "",
+      height: isFade() ? "100%" : "",
+      // Out of flow when vertical, or the slides would stretch the container
+      // that their own height is computed from.
+      position: vertical ? "absolute" : "",
+      width: vertical ? innerSize(false) + "px" : "",
+    });
+
+    if (ownHeight) container.style.height = "";
+    ownHeight = false;
+    if (!vertical || innerSize(true) > 0) return;
+
+    // No height to divide up, so make room for the tallest slide instead.
+    slides.forEach((el) => (el.style.flex = "0 0 auto"));
+    const tallest = Math.max.apply(null, slides.map((el) => el.offsetHeight));
+    if (!tallest) return;
+    const spv = settings.slidesPerView === "auto" ? 1 : settings.slidesPerView;
+    const style = getComputedStyle(container);
+    const edges =
+      style.boxSizing === "border-box" ? container.offsetHeight : 0;
+    container.style.height =
+      tallest * spv + settings.spaceBetween * (spv - 1) + edges + "px";
+    ownHeight = true;
   }
 
   function renderSign() {
-    return rtl ? 1 : -1;
+    return rtl && !isVertical() ? 1 : -1;
   }
 
   function isFade() {
@@ -180,6 +279,11 @@ export function createSlider(container, options = {}) {
     // Duplicated slides must not be announced or tabbed into twice.
     copy.setAttribute("aria-hidden", "true");
     copy.removeAttribute("id");
+    // The leading clones come first in the document, so a duplicated id would
+    // make getElementById() return the copy.
+    Array.prototype.slice
+      .call(copy.querySelectorAll("[id]"))
+      .forEach((el) => el.removeAttribute("id"));
     if ("inert" in copy) {
       copy.inert = true;
     } else {
@@ -196,8 +300,8 @@ export function createSlider(container, options = {}) {
     slides = trackChildren().filter((el) => !el.hasAttribute("data-slider-clone"));
     count = slides.length;
     slides.forEach((el) => {
-      if (!savedStyles.has(el)) {
-        savedStyles.set(el, el.getAttribute("style"));
+      if (!savedSlides.has(el)) {
+        savedSlides.set(el, saveAttributes(el, SLIDE_ATTRS));
         observeItem(el);
       }
     });
@@ -210,8 +314,8 @@ export function createSlider(container, options = {}) {
     trackChildren().forEach((el) => {
       if (isFade()) {
         Object.assign(el.style, {
-          position: "absolute",
-          inset: "0",
+          gridArea: "1 / 1",
+          minWidth: "0",
           width: "100%",
           opacity: "0",
           transition: transitionCSS("opacity"),
@@ -224,24 +328,23 @@ export function createSlider(container, options = {}) {
         el.style.flex = "0 0 auto";
       } else {
         const spv = settings.slidesPerView;
-        const width = (viewportSize() - gap * (spv - 1)) / spv;
-        el.style.flex = `0 0 ${Math.max(0, width)}px`;
+        const size = (viewportSize() - gap * (spv - 1)) / spv;
+        el.style.flex = `0 0 ${Math.max(0, size)}px`;
+        // Or a wide image would stretch its slide past that width.
+        el.style[isVertical() ? "minHeight" : "minWidth"] = "0";
       }
       el.style.position = "";
       el.style.opacity = "";
       el.style.pointerEvents = "";
     });
-
-    // The first slide stacks on top when fading, before any position is applied.
-    if (isFade()) {
-      Object.assign(track.style, { position: "relative", minHeight: "1px" });
-    }
   }
 
   /** How many clones each side needs so a step never runs off the tiles. */
   function cloneCount() {
     if (!settings.loop || !count) return 0;
-    const spv = settings.slidesPerView === "auto" ? 1 : Math.ceil(settings.slidesPerView);
+    // With "auto" widths any number of slides may fit, so clone a full set.
+    const spv =
+      settings.slidesPerView === "auto" ? count : Math.ceil(settings.slidesPerView);
     return Math.max(1, settings.slidesPerGroup + spv);
   }
 
@@ -296,30 +399,44 @@ export function createSlider(container, options = {}) {
     rtl = isRTL(container);
     syncSlides();
     if (!count) {
+      removeClones();
+      clonesPerSide = 0;
       flow = [];
+      sizes = [];
+      tiles = [];
+      maxScroll = 0;
       maxPos = 0;
+      pos = 0;
+      emitter.emit("update", controller);
       return;
     }
 
+    shapeTrack();
     buildClones();
     sizeSlides();
+    lastBox = boxKey();
 
     const children = trackChildren();
+    tiles = children;
     if (isFade()) {
       flow = children.map(() => 0);
+      sizes = flow;
       maxScroll = 0;
       maxPos = count - 1;
     } else {
       // Measured, not computed: this survives fractional slidesPerView, "auto"
       // widths, and any margin the slides bring with them.
-      const origin = children.length ? children[0].offsetLeft : 0;
-      flow = children.map((el) => Math.abs(el.offsetLeft - origin));
+      const offset = isVertical() ? "offsetTop" : "offsetLeft";
+      const size = isVertical() ? "offsetHeight" : "offsetWidth";
+      const origin = children[0][offset];
+      flow = children.map((el) => Math.abs(el[offset] - origin));
+      sizes = children.map((el) => el[size]);
 
-      const last = children[children.length - 1];
-      const trackLength = Math.abs(last.offsetLeft - origin) + last.offsetWidth;
+      const trackLength = flow[flow.length - 1] + sizes[sizes.length - 1];
       maxScroll = Math.max(0, trackLength - viewportSize());
 
-      if (settings.loop) {
+      // Centred, every slide has a position of its own, the last included.
+      if (settings.loop || settings.centered) {
         maxPos = count - 1;
       } else {
         // The last reachable position is the one that puts the track's end
@@ -337,20 +454,32 @@ export function createSlider(container, options = {}) {
     pos = settings.loop ? wrapIndex(pos, count) : clamp(pos, 0, maxPos);
     labelSlides();
     applyPosition(true);
+    slides.forEach((el) => slideBoxes.set(el, slideKey(el)));
     emitter.emit("update", controller);
     if (breakpointChanged) {
       emitter.emit("breakpoint", { width: activeBreakpoint, controller });
     }
   }
 
+  function translate(px) {
+    return isVertical() ? `translate3d(0, ${px}px, 0)` : `translate3d(${px}px, 0, 0)`;
+  }
+
   /** Flow distance for a logical position, in track-child space. */
   function flowOf(logical) {
-    const idx = clamp(logical + clonesPerSide, 0, Math.max(0, flow.length - 1));
-    return flow[idx] || 0;
+    return flow[tileOf(logical)] || 0;
+  }
+
+  /** Index among the track's children for a logical position. */
+  function tileOf(logical) {
+    return clamp(logical + clonesPerSide, 0, Math.max(0, flow.length - 1));
   }
 
   function targetShift(logical) {
     let distance = flowOf(logical);
+    if (settings.centered) {
+      return distance - (viewportSize() - (sizes[tileOf(logical)] || 0)) / 2;
+    }
     // Without loop the track stops flush with its end rather than scrolling
     // past into empty space.
     if (!settings.loop) distance = Math.min(distance, maxScroll);
@@ -362,8 +491,30 @@ export function createSlider(container, options = {}) {
     return `${property} ${ms}ms ${settings.easing}`;
   }
 
+  /** Track children inside the viewport once the current move has settled. */
+  function visibleTiles() {
+    if (isFade()) return [wrapIndex(pos, count)];
+    const start = targetShift(pos);
+    const end = start + viewportSize();
+    const found = [tileOf(pos)];
+    flow.forEach((from, i) => {
+      if (i !== found[0] && from + sizes[i] > start + 1 && from < end - 1) found.push(i);
+    });
+    return found;
+  }
+
+  function applyHeight() {
+    if (!settings.autoHeight || isVertical()) return;
+    const heights = visibleTiles().map((i) => (tiles[i] ? tiles[i].offsetHeight : 0));
+    track.style.height = Math.max.apply(null, heights) + "px";
+  }
+
   function applyPosition(instant) {
     if (!count) return;
+    track.style.transition = instant
+      ? "none"
+      : transitionCSS("transform") + ", " + transitionCSS("height");
+    applyHeight();
 
     if (isFade()) {
       const active = wrapIndex(pos, count);
@@ -377,8 +528,7 @@ export function createSlider(container, options = {}) {
     }
 
     const shift = (targetShift(pos) - dragPx) * renderSign();
-    track.style.transition = instant ? "none" : transitionCSS("transform");
-    track.style.transform = `translate3d(${shift}px, 0, 0)`;
+    track.style.transform = translate(shift);
   }
 
   /* ------------------------------------------------------------------ *
@@ -389,8 +539,10 @@ export function createSlider(container, options = {}) {
     slides.forEach((el, i) => {
       if (!el.hasAttribute("role")) el.setAttribute("role", "group");
       el.setAttribute("aria-roledescription", "slide");
-      if (!el.hasAttribute("aria-label")) {
-        el.setAttribute("aria-label", `${i + 1} of ${count}`);
+      const label = el.getAttribute("aria-label");
+      if (label === null || label === autoLabels.get(el)) {
+        autoLabels.set(el, `${i + 1} of ${count}`);
+        el.setAttribute("aria-label", autoLabels.get(el));
       }
     });
     markVisible();
@@ -403,13 +555,10 @@ export function createSlider(container, options = {}) {
    */
   function markVisible() {
     if (!count) return;
-    const spv =
-      settings.slidesPerView === "auto"
-        ? Math.max(1, visibleCountAuto())
-        : Math.ceil(settings.slidesPerView);
-    const first = wrapIndex(pos, count);
     const shown = {};
-    for (let k = 0; k < spv; k++) shown[wrapIndex(first + k, count)] = true;
+    // Measured against the viewport, clones included, so the clamped end of a
+    // non-looping track and "auto" widths both come out right.
+    visibleTiles().forEach((i) => (shown[wrapIndex(i - clonesPerSide, count)] = true));
 
     slides.forEach((el, i) => {
       if (shown[i]) {
@@ -420,18 +569,6 @@ export function createSlider(container, options = {}) {
         if ("inert" in el) el.inert = true;
       }
     });
-  }
-
-  function visibleCountAuto() {
-    const start = targetShift(pos);
-    const end = start + viewportSize();
-    let n = 0;
-    for (let i = 0; i < count; i++) {
-      const a = flowOf(i);
-      const b = a + (slides[i] ? slides[i].offsetWidth : 0);
-      if (b > start + 1 && a < end - 1) n++;
-    }
-    return n;
   }
 
   /* ------------------------------------------------------------------ *
@@ -456,6 +593,27 @@ export function createSlider(container, options = {}) {
     void track.offsetWidth;
   }
 
+  /**
+   * The same hop, but for a new move that starts before the last one settled.
+   * Keeps the track visually where it is, one loop over, so repeated next()
+   * calls never run off the end of the clones.
+   */
+  function rebaseLoop() {
+    if (!settings.loop || isFade() || !count) return;
+    if (pos >= 0 && pos < count) return;
+    const matrix = new DOMMatrixReadOnly(getComputedStyle(track).transform);
+    const before = flowOf(pos);
+    pos = wrapIndex(pos, count);
+    const distance = clamp(
+      (isVertical() ? matrix.m42 : matrix.m41) * renderSign() + flowOf(pos) - before,
+      0,
+      maxScroll
+    );
+    track.style.transition = "none";
+    track.style.transform = translate(distance * renderSign());
+    void track.offsetWidth;
+  }
+
   function settle() {
     clearTransitionTimer();
     normalizeLoop();
@@ -467,11 +625,15 @@ export function createSlider(container, options = {}) {
     if (!count) return controller;
     const instant = opts.instant || reduced;
     const previous = wrapIndex(pos, count);
+    const next = settings.loop ? target : clamp(target, 0, maxPos);
+    const upcoming = wrapIndex(next, count);
 
-    if (settings.loop) {
-      pos = target;
-    } else {
-      pos = clamp(target, 0, maxPos);
+    // A veto still runs the rest, so a vetoed swipe slides back into place.
+    if (
+      upcoming === previous ||
+      emitter.emit("beforeChange", { index: upcoming, previous, controller })
+    ) {
+      pos = next;
     }
 
     dragPx = 0;
@@ -499,15 +661,24 @@ export function createSlider(container, options = {}) {
     const wrapped = wrapIndex(i, count);
     if (!settings.loop) return wrapped;
     const current = pos;
-    const candidates = [wrapped - count, wrapped, wrapped + count];
+    // Only aim at a copy that exists: far targets have no clone to land on.
+    const candidates = [wrapped - count, wrapped, wrapped + count].filter(
+      (c) =>
+        c === wrapped ||
+        (c >= -clonesPerSide && c <= count + clonesPerSide && c <= count + settings.slidesPerGroup)
+    );
     return candidates.reduce((best, c) =>
       Math.abs(c - current) < Math.abs(best - current) ? c : best
     );
   }
 
   function onTransitionEnd(e) {
-    if (e.target !== track && e.currentTarget !== track) return;
-    if (e.propertyName !== "transform" && e.propertyName !== "opacity") return;
+    // Transitions on the slides' own content bubble through here too.
+    if (transitionTimer === null) return;
+    const ours = isFade()
+      ? e.propertyName === "opacity" && e.target.parentNode === track
+      : e.propertyName === "transform" && e.target === track;
+    if (!ours) return;
     settle();
   }
 
@@ -519,13 +690,14 @@ export function createSlider(container, options = {}) {
 
   const cleanups = [];
   let measureQueued = false;
+  let destroyed = false;
 
   function queueMeasure() {
     if (measureQueued) return;
     measureQueued = true;
     requestAnimationFrame(() => {
       measureQueued = false;
-      measure();
+      if (!destroyed) measure();
     });
   }
 
@@ -539,17 +711,30 @@ export function createSlider(container, options = {}) {
     );
   }
 
-  if (breakpointWidths.length) {
-    // Breakpoints key off the viewport, which can cross a threshold without
-    // the container itself changing size.
-    window.addEventListener("resize", queueMeasure);
-    cleanups.push(() => window.removeEventListener("resize", queueMeasure));
+  // Breakpoints key off the viewport, which can cross a threshold without the
+  // container itself changing size.
+  function onWindowResize() {
+    if (breakpointWidths.length) queueMeasure();
   }
+  window.addEventListener("resize", onWindowResize);
+  cleanups.push(() => window.removeEventListener("resize", onWindowResize));
 
   if (settings.observeResize && typeof ResizeObserver !== "undefined") {
-    const ro = new ResizeObserver(queueMeasure);
+    const ro = new ResizeObserver((entries) => {
+      const relevant = entries.some(
+        // Observing reports once straight away, before anything has changed.
+        ({ target }) =>
+          target === container
+            ? boxKey() !== lastBox
+            : slideKey(target) !== slideBoxes.get(target)
+      );
+      if (relevant) queueMeasure();
+    });
     observeItem = function (el) {
       ro.observe(el);
+    };
+    unobserveItem = function (el) {
+      ro.unobserve(el);
     };
     ro.observe(container);
     slides.forEach(observeItem);
@@ -593,6 +778,10 @@ export function createSlider(container, options = {}) {
     get lastIndex() {
       return maxPos;
     },
+    /** True when slides move up and down. */
+    get vertical() {
+      return isVertical();
+    },
     /** Number of dot pages. */
     get pages() {
       if (!count) return 0;
@@ -609,20 +798,61 @@ export function createSlider(container, options = {}) {
 
     next(opts) {
       if (!settings.loop && !controller.canGoNext) return controller;
+      rebaseLoop();
       return moveTo(pos + settings.slidesPerGroup, opts);
     },
     prev(opts) {
       if (!settings.loop && !controller.canGoPrev) return controller;
+      rebaseLoop();
       return moveTo(pos - settings.slidesPerGroup, opts);
     },
     goTo(i, opts) {
       if (typeof i !== "number" || !isFinite(i)) {
         throw new TypeError("goTo: expected a slide index");
       }
-      return moveTo(nearestTarget(i), opts);
+      rebaseLoop();
+      return moveTo(nearestTarget(Math.round(i)), opts);
     },
     goToPage(p, opts) {
       return controller.goTo(p * settings.slidesPerGroup, opts);
+    },
+
+    /**
+     * Change engine options in place, keeping the position and subscriptions.
+     * `initialSlide`, `observeResize` and `respectReducedMotion` are only read
+     * at creation. On a slider made by create(), this covers every layer.
+     */
+    setOptions(next) {
+      const changes = definedOptions(next);
+      checkSliderOptions({ ...settings, ...responsiveBase, ...changes });
+      if (destroyed) return controller;
+
+      const reshaped = ["effect", "direction"].some(
+        (k) => k in changes && changes[k] !== settings[k]
+      );
+      const index = wrapIndex(pos, count);
+      clearTransitionTimer();
+      RESPONSIVE_KEYS.forEach((k) => {
+        if (k in changes) responsiveBase[k] = changes[k];
+      });
+      Object.assign(settings, changes, responsiveBase);
+      if ("breakpoints" in changes) {
+        breakpointWidths = widthsOf(settings.breakpoints);
+        activeBreakpoint = null;
+      }
+      if (reshaped) {
+        // Each effect and direction sizes the slides through other properties.
+        syncSlides();
+        slides.forEach((el) =>
+          restoreAttributes(el, { style: savedSlides.get(el).style })
+        );
+        track.removeAttribute("style");
+      }
+      pos = index;
+      dragPx = 0;
+      measure();
+      emitter.emit("options", changes);
+      return controller;
     },
 
     /** Re-measure after adding, removing or restyling slides. */
@@ -642,16 +872,18 @@ export function createSlider(container, options = {}) {
     removeSlide(el) {
       if (slides.indexOf(el) === -1) return false;
       el.remove();
-      savedStyles.delete(el);
+      unobserveItem(el);
+      // Hand it back clean, or it stays sized, hidden and inert elsewhere.
+      restoreAttributes(el, savedSlides.get(el));
+      savedSlides.delete(el);
+      autoLabels.delete(el);
       controller.update();
       return true;
     },
 
-    /** Subscribe to "change", "update", "transitionEnd", "reducedMotion". */
+    /** Subscribe to an event. destroy() drops every subscription. */
     on(name, fn) {
-      const off = emitter.on(name, fn);
-      cleanups.push(off);
-      return off;
+      return emitter.on(name, fn);
     },
 
     /* Used by the drag layer to follow the finger without committing. */
@@ -704,6 +936,11 @@ export function createSlider(container, options = {}) {
       cleanups.push(fn);
       return controller;
     },
+    removeCleanup(fn) {
+      const i = cleanups.indexOf(fn);
+      if (i !== -1) cleanups.splice(i, 1);
+      return controller;
+    },
 
     destroy() {
       teardown(container, SLIDER_KEY);
@@ -711,25 +948,21 @@ export function createSlider(container, options = {}) {
   };
 
   const cleanup = function () {
+    destroyed = true;
     clearTransitionTimer();
+    // Pick up slides added since the last measure, so none are dropped.
+    syncSlides();
     track.removeEventListener("transitionend", onTransitionEnd);
-    cleanups.forEach((fn) => fn());
+    // Copy first: a layer's cleanup takes itself off the list.
+    cleanups.slice().forEach((fn) => fn());
     emitter.clear();
     removeClones();
     slides.forEach((el) => {
-      const style = savedStyles.get(el);
-      if (style === null || style === undefined) el.removeAttribute("style");
-      else el.setAttribute("style", style);
-      ["role", "aria-roledescription", "aria-label", "aria-hidden"].forEach((a) =>
-        el.removeAttribute(a)
-      );
-      if ("inert" in el) el.inert = false;
+      restoreAttributes(el, savedSlides.get(el));
       container.appendChild(el);
     });
     track.remove();
-    container.removeAttribute("aria-roledescription");
-    if (containerStyle === null) container.removeAttribute("style");
-    else container.setAttribute("style", containerStyle);
+    restoreAttributes(container, savedContainer);
   };
 
   cleanup.controller = controller;
@@ -740,6 +973,15 @@ export function createSlider(container, options = {}) {
   measure();
 
   return controller;
+}
+
+/** A copy of `options` without the undefined entries. */
+export function definedOptions(options) {
+  const defined = {};
+  Object.keys(options || {}).forEach((key) => {
+    if (options[key] !== undefined) defined[key] = options[key];
+  });
+  return defined;
 }
 
 /** Get the controller for a container, or null if it has no slider. */

@@ -79,16 +79,37 @@ export function createEmitter() {
         if (i !== -1) list.splice(i, 1);
       };
     },
+    /** Returns false when any handler did, which vetoes a "before" event. */
     emit(name, payload) {
       const list = handlers[name];
-      if (!list) return;
+      if (!list) return true;
+      let allowed = true;
       // Copy first: a handler is allowed to unsubscribe itself.
-      list.slice().forEach((fn) => fn(payload));
+      list.slice().forEach((fn) => {
+        if (fn(payload) === false) allowed = false;
+      });
+      return allowed;
     },
     clear() {
       Object.keys(handlers).forEach((k) => delete handlers[k]);
     },
   };
+}
+
+/** Snapshot attributes so they can be put back exactly as the author had them. */
+export function saveAttributes(el, names) {
+  const saved = {};
+  names.forEach((name) => (saved[name] = el.getAttribute(name)));
+  return saved;
+}
+
+/** Undo everything written to the attributes captured by saveAttributes(). */
+export function restoreAttributes(el, saved) {
+  Object.keys(saved).forEach((name) => {
+    if (saved[name] !== null) el.setAttribute(name, saved[name]);
+    // Chrome leaves `style=""` behind unless the attribute is read first.
+    else if (el.hasAttribute(name)) el.removeAttribute(name);
+  });
 }
 
 /** Run and drop the teardown stored under `key`, if any. */

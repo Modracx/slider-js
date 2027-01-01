@@ -66,7 +66,7 @@
   </head>
   <body>
     <div class="wrap">
-      <h1>slider-js — vanilla build</h1>
+      <h1>slider-js — vanilla</h1>
       <p class="sub">Standalone <code>window.Slider</code>. No dependencies.</p>
 
       <h2>1 · One slide per view, loop, autoplay</h2>
@@ -204,6 +204,42 @@
         <div class="slide b" style="height:150px">B</div>
         <div class="slide c" style="height:150px">C</div>
       </div></div>
+
+      <h2>12 · New in 1.1.0</h2>
+      <div class="controls" id="n-controls">
+        <button data-set='{"direction":"vertical"}'>vertical</button>
+        <button data-set='{"direction":"horizontal"}'>horizontal</button>
+        <button data-set='{"centered":true,"slidesPerView":3}'>centered, 3 per view</button>
+        <button data-set='{"centered":false,"slidesPerView":1}'>1 per view</button>
+        <button data-set='{"effect":"fade"}'>fade</button>
+        <button data-set='{"effect":"slide"}'>slide</button>
+        <button id="n-lock">veto changes</button>
+        <button id="n-add">add a [data-slider]</button>
+      </div>
+      <p class="note">Each button calls <code>setOptions()</code>. Wheel and counter are on, and the strip below is linked with <code>thumbs</code>.</p>
+      <div class="frame" style="margin-top:10px"><div id="n-main" style="height:160px">
+        <div class="slide a" style="height:160px">1</div>
+        <div class="slide b" style="height:160px">2</div>
+        <div class="slide c" style="height:160px">3</div>
+        <div class="slide d" style="height:160px">4</div>
+        <div class="slide e" style="height:160px">5</div>
+        <div class="slide f" style="height:160px">6</div>
+      </div></div>
+      <div class="frame" style="margin-top:10px"><div id="n-thumbs">
+        <div class="slide a" style="height:60px">1</div>
+        <div class="slide b" style="height:60px">2</div>
+        <div class="slide c" style="height:60px">3</div>
+        <div class="slide d" style="height:60px">4</div>
+        <div class="slide e" style="height:60px">5</div>
+        <div class="slide f" style="height:60px">6</div>
+      </div></div>
+      <p class="note">autoHeight:</p>
+      <div class="frame"><div id="n-height">
+        <div class="slide a" style="height:80px">80</div>
+        <div class="slide b" style="height:200px">200</div>
+        <div class="slide c" style="height:130px">130</div>
+      </div></div>
+      <div id="n-observe"></div>
     </div>
 
     <script src="slider-vanilla.js"></script>
@@ -325,6 +361,27 @@
             `raw: ${s.rawPosition}   prev: ${s.canGoPrev}   next: ${s.canGoNext}`
           : "destroyed — press rebuild";
       }, 120);
+
+      /* ---- section 12 ---- */
+      const strip = Slider.create(document.getElementById("n-thumbs"), { slidesPerView: 4, spaceBetween: 8, dots: false });
+      const main = Slider.create(document.getElementById("n-main"), { thumbs: strip, counter: true, wheel: true });
+      Slider.create(document.getElementById("n-height"), { autoHeight: true });
+      let locked = false;
+      main.on("beforeChange", () => !locked);
+      document.getElementById("n-controls").addEventListener("click", (e) => {
+        if (e.target.dataset.set) main.setOptions(JSON.parse(e.target.dataset.set));
+      });
+      document.getElementById("n-lock").addEventListener("click", (e) => {
+        locked = !locked;
+        e.target.textContent = locked ? "allow changes" : "veto changes";
+      });
+      Slider.observe(document);
+      document.getElementById("n-add").addEventListener("click", () => {
+        document.getElementById("n-observe").insertAdjacentHTML("beforeend",
+          '<div class="frame" style="margin-top:10px"><div data-slider data-slider-counter>' +
+          '<div class="slide d" style="height:80px">picked up</div>' +
+          '<div class="slide e" style="height:80px">automatically</div></div></div>');
+      });
     </script>
   </body>
 </html>
